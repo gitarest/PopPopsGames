@@ -204,6 +204,9 @@ def init_db():
             tries  INTEGER NOT NULL,
             count  INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY (player, tries))""")
+        db.execute("""CREATE TABLE IF NOT EXISTS wordle_start_words (
+            player TEXT PRIMARY KEY,
+            word   TEXT NOT NULL)""")
         db.commit()
         if os.path.exists(SCORES_FILE):
             try:
@@ -341,6 +344,48 @@ def record_wordle_loss(player):
     record_wordle_win(player, MAX_WORDLE_GUESSES + 1)
 
 
+def load_wordle_start_words():
+    """Return {player: word}, each named player's latest first guess."""
+    try:
+        db = sqlite3.connect(DB_FILE)
+        rows = db.execute("SELECT player, word FROM wordle_start_words").fetchall()
+        db.close()
+    except sqlite3.DatabaseError:
+        return {}
+    return dict(rows)
+
+
+def record_wordle_start_word(session, word):
+    """Remember the first guess of a game for the Start Word button. Named
+    players' words are saved; a guest's lasts only for their session, since
+    everyone playing as Guest would otherwise share one word."""
+    player = session["name"]
+    if not player:
+        session["wl_start_word"] = word
+        return
+    if WORDLE_START_WORDS.get(player) == word:
+        return
+    WORDLE_START_WORDS[player] = word
+    try:
+        db = sqlite3.connect(DB_FILE)
+        db.execute(
+            """INSERT INTO wordle_start_words (player, word) VALUES (?,?)
+               ON CONFLICT(player) DO UPDATE SET word = excluded.word""",
+            (player, word)
+        )
+        db.commit()
+        db.close()
+    except sqlite3.DatabaseError:
+        pass
+
+
+def wordle_start_word(session):
+    """The word the Start Word button will play, or None if not known yet."""
+    if session["name"]:
+        return WORDLE_START_WORDS.get(session["name"])
+    return session.get("wl_start_word")
+
+
 def wordle_guess_stats(player):
     """Average guesses (a no-solve counts as MAX_GUESSES + 1) and % solved."""
     counts = WORDLE_GUESSES.get(player, {})
@@ -367,6 +412,7 @@ def wordle_guess_history(player):
 init_db()
 SCORES = load_scores()
 WORDLE_GUESSES = load_wordle_guesses()
+WORDLE_START_WORDS = load_wordle_start_words()
 
 
 # ---------------------------------------------------------------------------
@@ -623,6 +669,7 @@ def wl_build_payload(session, ip=None):
         "names":         sorted(n for n in SCORES if n != "Guest"),
         "guess_history": wordle_guess_history(session["name"] or "Guest"),
         "guess_stats":   wordle_guess_stats(session["name"] or "Guest"),
+        "start_word":    wordle_start_word(session),
     }
 
 
@@ -1470,7 +1517,11 @@ class HangmanHandler(BaseHTTPRequestHandler):
         if not session["wl_game"].get("start_logged"):
             log_event(ip, session["name"], "wordle", "start")
             session["wl_game"]["start_logged"] = True
-        wl_guess(session["wl_game"], word)
+        game = session["wl_game"]
+        first_guess = not game["guesses"]
+        wl_guess(game, word)
+        if first_guess and game["guesses"]:   # accepted, not an invalid word
+            record_wordle_start_word(session, game["guesses"][0]["word"])
         self.send_json(wl_build_payload(session, ip), sid=sid, set_cookie=is_new)
 
     def handle_wl_hints(self):
