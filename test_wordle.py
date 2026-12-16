@@ -47,15 +47,18 @@ class IsolatedScores(unittest.TestCase):
         self._orig_db     = server.DB_FILE
         self._orig_scores = server.SCORES
         self._orig_guesses = server.WORDLE_GUESSES
+        self._orig_starts = server.WORDLE_START_WORDS
         server.DB_FILE = self._db_path
         server.init_db()
         server.SCORES = {}
         server.WORDLE_GUESSES = {}
+        server.WORDLE_START_WORDS = {}
 
     def tearDown(self):
         server.DB_FILE = self._orig_db
         server.SCORES  = self._orig_scores
         server.WORDLE_GUESSES = self._orig_guesses
+        server.WORDLE_START_WORDS = self._orig_starts
         os.unlink(self._db_path)
 
 
@@ -428,7 +431,7 @@ class TestWLApi(IsolatedScores):
         for f in ("guesses", "phase", "over", "word", "attempts",
                   "max_guesses", "letter_states", "invalid_guess",
                   "score", "total_score", "names", "guess_history",
-                  "guess_stats", "hints_used", "points"):
+                  "guess_stats", "hints_used", "points", "start_word"):
             self.assertIn(f, st)
 
     def test_guess_history_updates_after_win_via_api(self):
@@ -522,6 +525,51 @@ class TestWLApi(IsolatedScores):
         self.assertEqual(st["points"], 4)              # 5 for 2 guesses, -1 hint
         self.assertEqual(st["score"]["player"], 4)
         self.assertEqual(st["guess_history"]["2"], 1)  # history ignores hints
+
+    def _new_game(self, c, answer="CRANE"):
+        st = c.call("/wordle/new", {})
+        server.SESSIONS[c.sid()]["wl_game"]["word"] = answer
+        return st
+
+    def test_start_word_is_first_guess_of_last_game(self):
+        c = self.client()
+        c.call("/name", {"name": "Zoe"})
+        self.assertIsNone(self._new_game(c)["start_word"])
+        c.call("/wordle/guess", {"word": "ZZZZZ"})     # rejected: not remembered
+        self.assertIsNone(c.call("/wordle/state")["start_word"])
+        c.call("/wordle/guess", {"word": "SLOTH"})
+        c.call("/wordle/guess", {"word": "BRAIN"})     # second guess: ignored
+        self.assertEqual(self._new_game(c)["start_word"], "SLOTH")
+        c.call("/wordle/guess", {"word": "BRAIN"})
+        self.assertEqual(self._new_game(c)["start_word"], "BRAIN")
+
+    def test_start_word_survives_restart_and_new_session(self):
+        c = self.client()
+        c.call("/name", {"name": "Zoe"})
+        self._new_game(c)
+        c.call("/wordle/guess", {"word": "SLOTH"})
+        server.WORDLE_START_WORDS = server.load_wordle_start_words()
+        c2 = self.client()
+        c2.call("/name", {"name": "Zoe"})
+        self.assertEqual(c2.call("/wordle/state")["start_word"], "SLOTH")
+
+    def test_start_word_separate_per_player_and_guest_session(self):
+        c = self.client()
+        self._new_game(c)
+        c.call("/wordle/guess", {"word": "SLOTH"})     # as guest
+        self.assertEqual(c.call("/wordle/state")["start_word"], "SLOTH")
+        self.assertIsNone(self.client().call("/wordle/state")["start_word"])
+        c.call("/name", {"name": "Zoe"})
+        self.assertIsNone(c.call("/wordle/state")["start_word"])
+
+    def test_start_word_costs_nothing(self):
+        c = self.client()
+        self._new_game(c)
+        c.call("/wordle/guess", {"word": "SLOTH"})
+        word = self._new_game(c)["start_word"]
+        c.call("/wordle/guess", {"word": word})
+        st = c.call("/wordle/guess", {"word": "CRANE"})
+        self.assertEqual((st["hints_used"], st["points"]), (0, 5))
 
 
 if __name__ == "__main__":

@@ -168,9 +168,7 @@ function render(s) {
     }
   });
 
-  // Hints need at least one guess to narrow things down
-  els.btnHints.disabled = s.over || s.attempts === 0;
-  els.btnHints.title = s.attempts === 0 ? "Make a guess first" : "Show words that fit (−1 point)";
+  renderHintsButton();
   hideHints();
 
   // Status
@@ -287,6 +285,44 @@ document.addEventListener("keydown", e => {
   else if (/^[A-Za-z]$/.test(e.key)) handleKey(e.key);
 });
 
+// ---- Start Word / Hints button ----
+
+// Before the first guess the button plays the player's usual start word (free);
+// after that it becomes Hints, which costs a point. startWordBusy keeps it
+// disabled briefly after a start word so a double-tap can't open Hints.
+const START_WORD_COOLDOWN_MS = 800;
+let startWordBusy = false;
+
+function renderHintsButton() {
+  if (!state) return;
+  const btn = els.btnHints;
+  if (state.attempts === 0) {
+    btn.textContent = "▶ Start Word";
+    btn.disabled = startWordBusy || !state.start_word;
+    btn.title = state.start_word
+      ? `Play ${state.start_word}, your last start word (free)`
+      : "Your first guess will be remembered for next time";
+  } else {
+    btn.textContent = "💡 Hints";
+    btn.disabled = startWordBusy || state.over;
+    btn.title = "Show words that fit (−1 point)";
+  }
+}
+
+async function playStartWord() {
+  if (startWordBusy || !state.start_word) return;
+  startWordBusy = true;
+  renderHintsButton();
+  currentInput = state.start_word.split("");
+  renderCurrentRow();
+  try {
+    await submitGuess();
+  } finally {
+    setTimeout(() => { startWordBusy = false; renderHintsButton(); },
+               START_WORD_COOLDOWN_MS);
+  }
+}
+
 // ---- Hints ----
 
 const MAX_HINTS_SHOWN = 100;
@@ -305,6 +341,8 @@ function pickHint(word) {
 }
 
 els.btnHints.addEventListener("click", async () => {
+  if (!state) return;
+  if (state.attempts === 0) { playStartWord(); return; }
   if (!els.hints.hidden) { hideHints(); return; }   // second tap closes it
   const res = await (await fetch("/wordle/hints")).json();
   els.hintsList.innerHTML = "";
